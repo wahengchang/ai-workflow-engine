@@ -1,0 +1,24 @@
+name: 開發任務
+description: 提出可交給 Orca 的功能或修正
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目標
+      description: 要解決什麼問題，或讓使用者能做什麼？
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 背景
+      description: 提供重現步驟、相關檔案或連結，以及工作範圍。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 驗收條件
+      description: 列出完成後可以檢查的結果。維護者確認後可加上 ai:ready 啟動 Orca。
+    validations:
+      required: true
