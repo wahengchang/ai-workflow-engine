@@ -242,6 +242,8 @@ npm run check
 npm run test:distribution
 ```
 
+Both `npm run check` and `npm run test:distribution` can run without model API credentials.
+
 CI (`.github/workflows/ci.yml`) runs `check` and `test:distribution` once, on Linux with Node 22. It is not a
 platform matrix: run the same two commands on Node 20/24 and on macOS/Windows when a change touches workflow paths,
 cache addresses, child processes or command quoting (see [maintenance](docs/maintenance.md#automated-pr-gate)).
