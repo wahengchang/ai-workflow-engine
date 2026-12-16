@@ -243,6 +243,8 @@ npm run check
 npm run test:distribution
 ```
 
+Both `npm run check` and `npm run test:distribution` can run without model API credentials.
+
 Run `check` and `test:distribution` locally with Node.js 22. For changes to workflow paths, cache addresses,
 child processes or command quoting, also run the relevant compatibility checks in the
 [maintenance guide](docs/maintenance.md#local-verification).
