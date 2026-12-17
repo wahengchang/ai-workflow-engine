@@ -86,7 +86,7 @@ Everything about the commands, the cache rules, per-step executors, output files
 
 ```text
 my-content-workflow/
-├── awe.json                   # marks the workflow root: inputs, executor, shared "common" text
+├── awe.json                   # marks the workflow root: input, executor, shared "common" text
 ├── stage-1-research/
 │   ├── 1.1-topic-research.md   # default: sequential in numeric order
 │   └── 1.2-outline.md
@@ -229,6 +229,7 @@ SIGINT/SIGTERM/SIGHUP stop active commands and save the run and active steps as 
 | `awe run [DIR] [STEP]` | Run the workflow, or one step (earlier steps come from the cache). Flags: `--var`, `--cache`/`--no-cache`, `--dry`, `--executor`, `--timeout`, `--retry`, `--json` |
 | `awe show [DIR] [STEP]` | Latest run summary; a step's output (`--prompt`, `--err` for its prompt or stderr) |
 | `awe check [DIR]` | Validate the workflow, print the plan, check that executors exist |
+| `awe --version` | Print the installed CLI version |
 
 Exit codes: 0 ok, 1 a step failed, 2 usage/configuration problem, 129/130/143 interrupted. Upgrading from v0.1 (`simulate`, `dev`, `validate`, `plan`, `status`, `inspect`, `explain`, `--executor command --command`): see the [mapping](docs/cli.md#upgrading-from-v01).
 
@@ -242,8 +243,8 @@ npm run check
 npm run test:distribution
 ```
 
-CI (`.github/workflows/ci.yml`) runs `check` and `test:distribution` once, on Linux with Node 22. It is not a
-platform matrix: run the same two commands on Node 20/24 and on macOS/Windows when a change touches workflow paths,
-cache addresses, child processes or command quoting (see [maintenance](docs/maintenance.md#automated-pr-gate)).
+Run `check` and `test:distribution` locally with Node.js 22. For changes to workflow paths, cache addresses,
+child processes or command quoting, also run the relevant compatibility checks in the
+[maintenance guide](docs/maintenance.md#local-verification).
 
 See the [CLI guide](docs/cli.md), [architecture](docs/architecture.md) and [implementation plan](docs/plan.md). Key limitations: no automatic crash-time `resume` (an interrupted command is retried explicitly with `--retry`, never exactly-once), no dynamic `goto`, no arbitrary YAML config, no distributed execution, and no guaranteed subjective review quality in v0.1.

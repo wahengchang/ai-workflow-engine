@@ -7,12 +7,15 @@ awe init <dir>                  create a workflow (detects an AI CLI on your PAT
 awe run  [dir] [step] [flags]   run the workflow, or just one step of it
 awe show [dir] [step] [flags]   look at results: output, prompt, stderr
 awe check [dir]                 validate, list the steps, check the executor
+awe --version                   print the installed CLI version (also -v)
 ```
 
 `dir` is a workflow folder. Leave it out and awe uses the current folder, or the nearest parent that contains
 `awe.json`, so every command also works from a sub-folder. `step` is a step address: `1.2`, `3.1.2`, or `2.1.1@2`
 (see [UNTIL groups](#until-and-parallel-groups)). A word that looks like `1.2` is always a step, never a folder; write `./1.2`
 for a folder with that name.
+
+`awe --version` works from any folder. It prints the package version. The `"version"` field in `awe.json` identifies the workflow schema.
 
 ## Build a workflow one step at a time
 
@@ -661,6 +664,7 @@ the per-workspace salt). Set `"storePrompts": false` in `awe.json` to keep promp
 | `NO_EXECUTOR`, `UNKNOWN_EXECUTOR` | no command configured, or `--executor` named one that does not exist (lists the names) |
 | `INVALID_CONFIG` | `awe.json` has a problem; the message names the key |
 | `WORKFLOW_NOT_FOUND` | not inside a workflow; use `awe init <dir>`, `cd` into one, or pass the folder |
+| `EMPTY_WORKFLOW`, `INVALID_STEP` | check that step files use names like `1.1-research.md` with no leading or trailing whitespace |
 | `STEP_NOT_FOUND` | no such step, or the address names a group (lists the valid steps) |
 | `ITERATION_REQUIRED` / `ITERATION_INVALID` | `step@n` is ambiguous, malformed or out of range |
 | `TARGET_UNREACHABLE` | the gate or until group never reaches that step; it was not executed |

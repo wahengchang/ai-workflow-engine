@@ -48,7 +48,7 @@ Prefer a pinned Git tag or **full commit SHA** for automation:
 npm install -g 'github:wahengchang/ai-workflow-engine#<full-commit-sha>'
 ```
 
-This route relies on your npm/Git environment. The repository's CI tests local/global tarball installs, source linking and offline one-off execution from a local tarball. These checks do **not** prove a remote GitHub install works on an end-user machine. Treat this as a supported npm mechanism pending the explicit release checklist.
+This route relies on your npm/Git environment. The local distribution test covers tarball installs, source linking and offline one-off execution from a local tarball. The release checklist calls for a separate remote GitHub install on an isolated machine.
 
 ## 3. Official npm registry install (future; not confirmed published)
 
@@ -62,7 +62,7 @@ awe --help
 npm exec --package=@wahengchang/ai-workflow-engine -- awe --help
 ```
 
-The GitHub repository being public does not automatically publish this npm package. CI verifies `npm exec --package=<local-tarball> -- awe --help`, validation and planning offline; that checks binary selection but is not a registry install test.
+Use `awe --version` to confirm which CLI version you installed. The local distribution test exercises npm's CLI selection and workflow validation from a tarball. Registry installation is verified separately after publication.
 
 ## 4. Optional Agent Skill installation (separate from Engine)
 
@@ -133,7 +133,7 @@ Only run trusted workflows and external commands: AWE does **not** sandbox an ag
 - [Agent Skills specification](https://agentskills.io/specification)
 - [Skills CLI command reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)
 
-See [maintenance and release policy](maintenance.md) for ongoing CI, versioning, manual compatibility tests and release gating.
+See [maintenance and release policy](maintenance.md) for local verification, versioning, platform compatibility tests and release checks.
 
 ## Automated installation coverage
 

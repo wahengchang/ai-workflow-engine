@@ -220,6 +220,38 @@ test('removed commands say what replaced them; help is available everywhere', as
   }
 });
 
+test('version reports the package version without loading a workflow', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'awe-version-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const flag of ['--version', '-v']) {
+    assert.deepEqual(await cli([flag], dir), { output: `awe ${version}`, code: 0, warnings: [] });
+  }
+  await assert.rejects(cli(['--version', 'extra'], dir), { code: 'CLI_USAGE' });
+});
+
+test('check identifies a step filename with leading whitespace', async t => {
+  const ws = await workspace(t, { 'stage-1/ 1.1-research.md': 'x' });
+  await assert.rejects(cli(['check', ws.dir], ws.dir), {
+    code: 'INVALID_STEP',
+    message: /"stage-1\/ 1\.1-research\.md".*Rename it to "stage-1\/1\.1-research\.md"/,
+  });
+});
+
+test('check reports trailing whitespace in a step filename', {
+  skip: process.platform === 'win32' && 'Windows normalizes trailing spaces when creating files',
+}, async t => {
+  const ws = await workspace(t, { '1.1-research.md ': 'x' });
+  await assert.rejects(cli(['check', ws.dir], ws.dir), {
+    code: 'EMPTY_WORKFLOW',
+    message: /"1\.1-research\.md ".*Rename it to "1\.1-research\.md"/,
+  });
+  await put(ws.dir, '1.2-valid.md', 'x');
+  const result = await cli(['check', ws.dir], ws.dir);
+  assert.equal(result.code, 0);
+  assert.match(result.warnings.join('\n'), /"1\.1-research\.md ".*Rename it to "1\.1-research\.md"/);
+});
+
 test('show follows a reused step to the run that produced it, and resolves UNTIL occurrences', async t => {
   const ws = await workspace(t, steps);
   await cli(['run', ws.dir, '1.1'], ws.dir);

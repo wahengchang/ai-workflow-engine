@@ -59,6 +59,7 @@ try {
 
   // Exercise npm's actual bin resolution, not just node <installed>/bin/awe.js.
   assert.match(runNpm(['exec', '--prefix', prefix, '--offline', '--', 'awe', '--help'], temp), /awe/i);
+  assert.equal(runNpm(['exec', '--prefix', prefix, '--offline', '--', 'awe', '--version'], temp), `awe ${metadata.version}`);
   assert.match(runNpm(['exec', '--prefix', prefix, '--offline', '--', 'awe', 'check', example], temp), /VALID/);
 
   const globalPrefix = path.join(temp, 'global');
