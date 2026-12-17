@@ -89,6 +89,7 @@ export async function discoverWorkflow(root, { outputs = [] } = {}) {
   const seen = new Set();
   const ignoredEntries = [];
   const legacyLoops = [];
+  const promptNameWarnings = [];
   const rootReal = await realpath(root);
   // `relative` is what people read and what cache addresses and fingerprints are built from, so it always
   // uses "/", never the platform separator (a workflow cached on Windows is the same workflow on Linux).
@@ -135,8 +136,17 @@ export async function discoverWorkflow(root, { outputs = [] } = {}) {
     sorted = sorted.filter(e => e.name !== 'ENTRY.md' && e.name !== 'awe.json' && e.name !== '.awe');
     sorted = sorted.filter(e => {
       if (e.name.startsWith('.')) return false;
-      if (e.isFile() && !e.name.endsWith('.md')) return false;
-      return true;
+      if (!e.isFile()) return true;
+      const trimmed = e.name.trim();
+      const isMarkdown = e.name.endsWith('.md');
+      if (trimmed !== e.name && trimmed.endsWith('.md') && numbered.test(trimmed)) {
+        const original = JSON.stringify(path.posix.join(relative, e.name));
+        const corrected = JSON.stringify(path.posix.join(relative, trimmed));
+        const hint = `Step filename ${original} has leading or trailing whitespace. Rename it to ${corrected}.`;
+        if (isMarkdown) throw new AweError('INVALID_STEP', hint);
+        promptNameWarnings.push(hint);
+      }
+      return isMarkdown;
     });
     for (const entry of sorted.sort(comparePos)) {
       if (entry.isFile()) {
@@ -166,10 +176,14 @@ export async function discoverWorkflow(root, { outputs = [] } = {}) {
     return { type: flow.type, relative, config: flow, children };
   }
   const tree = await scan(rootReal, '');
-  assertAwe(tree.children.length > 0, 'EMPTY_WORKFLOW', 'No numbered steps found in this workflow folder');
+  if (!tree.children.length) {
+    const hint = 'No numbered steps found in this workflow folder. Use names like 1.1-research.md.';
+    throw new AweError('EMPTY_WORKFLOW', [hint, ...promptNameWarnings].join(' '));
+  }
   // Only the awe.json at the workflow root is used. Report the others instead of ignoring them silently.
   tree.ignoredEntries = ignoredEntries;
   tree.legacyLoops = legacyLoops;
+  tree.promptNameWarnings = promptNameWarnings;
   return tree;
 }
 

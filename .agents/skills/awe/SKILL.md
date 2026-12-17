@@ -16,6 +16,7 @@ AWE is the executable workflow interpreter; this Skill is **instructions only** 
 
 ## Commands
 
+- `awe --version` (or `-v`) prints the installed CLI version from any folder. The `version` field in `awe.json` identifies the workflow schema.
 - `awe init <dir>` — create a six-step content workflow; writes the first AI CLI found on PATH into `awe.json`. Refuses existing destinations.
 - `awe check [dir]` — validate, print the plan, check that each executor exists (a missing one is reported as `NOT READY`; `--json` has `ready`). Exit 2 = the workflow is invalid.
 - `awe run --dry [step]` — print the rendered prompts; calls nothing, writes nothing. Use it to review wiring before spending money. It says nothing about what a model would answer.

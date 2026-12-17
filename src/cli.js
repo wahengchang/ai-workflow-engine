@@ -22,6 +22,7 @@ Usage:
   awe run  [dir] [step] [flags]   run the workflow, or just one step of it
   awe show [dir] [step] [flags]   look at results (output, prompt, stderr)
   awe check [dir]                 validate, list the steps, check the executor
+  awe --version, -v               print the installed CLI version
 
   dir   a workflow folder (it holds awe.json); default: the current folder, or the nearest parent that does
   step  1.2, 3.1.2, or 2.1.1@2 (iteration 2 of the UNTIL group around 2.1.1)
@@ -83,6 +84,10 @@ function usage(message, extra = {}) {
 export function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
   if (['help', '--help', '-h'].includes(command)) return { command: 'help', flags: {}, topic: rest[0] };
+  if (command === '--version' || command === '-v') {
+    if (rest.length) throw usage(`${command} does not take arguments`);
+    return { command: 'version', flags: {} };
+  }
   if (REMOVED[command]) throw usage(REMOVED[command]);
   if (!FLAGS[command]) throw usage(`Unknown command "${command}". Commands: init, run, show, check   (see: awe --help)`);
   const spec = FLAGS[command];
@@ -192,7 +197,7 @@ async function prepare(cwd, dir) {
     ? ['awe.json has "formatter", but no step declares "json", so it is never used.']
     : [];
   const legacy = (tree.legacyLoops ?? []).map(file => `${file} uses the old \"type\": \"loop\" with \"until\". It still runs, but write \"type\": \"until\" and name the checked value \"test\" instead (the same word an IF uses).`);
-  const warnings = [...entry.settings.warnings, ...legacy, ...unused, ...idleFormatter, ...(tree.ignoredEntries ?? []).map(file => `${file} is ignored: only the awe.json at the workflow root is used (its "common" text, inputs and executors). Move what you need into the root awe.json or into that folder's step prompts. (Running awe from inside ${path.dirname(file)} would treat that folder as a separate workflow.)`)];
+  const warnings = [...entry.settings.warnings, ...legacy, ...unused, ...idleFormatter, ...tree.promptNameWarnings, ...(tree.ignoredEntries ?? []).map(file => `${file} is ignored: only the awe.json at the workflow root is used (its "common" text, inputs and executors). Move what you need into the root awe.json or into that folder's step prompts. (Running awe from inside ${path.dirname(file)} would treat that folder as a separate workflow.)`)];
   return { entry, tree, promptIds, sources, outputs, warnings, commonUsers, jsonSteps };
 }
 
@@ -380,6 +385,10 @@ export async function cli(argv, cwd = process.cwd(), options = {}) {
   }
   if (parsed.command === 'help') {
     return { output: COMMAND_HELP[parsed.topic] ?? HELP, code: 0, warnings: [] };
+  }
+  if (parsed.command === 'version') {
+    const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    return { output: `awe ${version}`, code: 0, warnings: [] };
   }
   if (parsed.command === 'init') return initCommand(parsed, cwd, options);
   if (parsed.command === 'check') return checkCommand(parsed, cwd);

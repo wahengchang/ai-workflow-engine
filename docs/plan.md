@@ -4,6 +4,8 @@
 
 Build a reusable, filesystem-first AI workflow interpreter accessed via a CLI named `awe`. A workflow author supplies an `awe.json` and numbered Markdown steps (v0.1 used `ENTRY.md`, which is gone); the engine performs deterministic routing and saves every artifact and event.
 
+See the [engineering decision log](decisions.md) for release scope decisions and their rationale.
+
 ## Milestone 0 — Executable foundation (first repository delivery)
 
 - [x] Node.js ESM package exposing `awe` executable without runtime dependencies
@@ -25,7 +27,7 @@ Build a reusable, filesystem-first AI workflow interpreter accessed via a CLI na
 - [x] No echo executor: `awe run --dry` previews prompts, a run without a command fails with examples
 - [x] Actionable errors: valid values listed, stderr tail kept, next-command hints, exit code 2 for usage
 - [x] Legacy `executor` block read with a deprecation warning
-- [ ] Verified on macOS and Windows by hand (the PR gate is Linux only) and against real Claude/Codex/OpenCode/omp installs
+- [ ] Verified on macOS and Windows by hand and against real Claude/Codex/OpenCode/omp installs
 
 ## Milestone 1 — Operational reliability
 

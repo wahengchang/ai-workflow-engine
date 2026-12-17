@@ -15,23 +15,19 @@ This policy defines how to keep the **CLI** and **Agent Skill** usable over time
 | Long-term distribution policy | `docs/maintenance.md` | Update when versioning, support or release changes |
 | User-facing summary | `README.md` | Summarize and link rather than duplicating all procedures |
 
-## Automated PR gate (no publication)
+## Local verification
 
-GitHub Actions `.github/workflows/ci.yml` runs on PRs and pushes to main with minimal read-only token permissions, and
-stays deliberately small because GitHub Actions minutes are a limited resource here:
+Run these checks in the worktree with Node.js 22 before opening a draft PR:
 
-1. One job: Node 22 on Linux. A newer push to the same branch cancels the run in flight, so superseded commits cost nothing.
-2. `npm run check` for existing unit and regression tests.
-3. `npm run test:distribution`: check SKILL metadata, build npm tarball using `npm pack`, reject development/secret files, offline-install the tarball locally and globally in temporary prefixes, link the source with an isolated global prefix, and smoke-test `awe --help` and `awe check` from the **installed/linked** package. Also exercise npm bin resolution and one-off `npm exec --package=<local-tarball>` from an unrelated working directory. All npm cache writes go to a temporary cache. The test checks that global install creates the command shim; local and one-off npm exec checks launch the actual shim.
+1. `npm run check` for existing unit and regression tests.
+2. `npm run test:distribution`: check SKILL metadata, build npm tarball using `npm pack`, reject development/secret files, offline-install the tarball locally and globally in temporary prefixes, link the source with an isolated global prefix, and smoke-test `awe --help` and `awe check` from the **installed/linked** package. Also exercise npm bin resolution and one-off `npm exec --package=<local-tarball>` from an unrelated working directory. All npm cache writes go to a temporary cache. The test checks that global install creates the command shim; local and one-off npm exec checks launch the actual shim.
 
-No registry credentials, `npm publish`, GitHub Release action, model API key, or paid AI command is used by this CI workflow.
-
-CI is **not a platform or Node-version matrix.** The same two commands are run by hand — `npm run check` and
-`npm run test:distribution` — on Node 20 and 24 and on macOS and Windows whenever a change touches workflow-relative paths,
+Also run these commands on Node 20 and 24 and on macOS and Windows whenever a change touches workflow-relative paths,
 cache addresses or fingerprints, child processes and signals, prompt-size limits, or command quoting. Those are where
-platform differences have actually appeared: a Windows job once caught LOOP cache addresses built with `path.join`
-(`1.1-outer\1.1.2-inner`), which differ from the `/` form in every other place. Record what was run in the pull request;
-`docs/plan.md` tracks which platforms are verified.
+platform differences have actually appeared. The [Windows run for PR #21](https://github.com/wahengchang/ai-workflow-engine/actions/runs/43204622953/job/131136528552)
+caught nested loop addresses with backslashes. Workflow addresses now use `/` on every OS, while filesystem paths use the
+native separator. Run `node --test test/run-partial.test.js test/cli.test.js` for a focused local check of nested UNTIL
+addresses and CLI diagnostics. Record the platforms and Node versions actually tested in the pull request.
 
 **Coverage boundary:** tarball installation is not identical to remote GitHub installation or npm registry publication; static Skill metadata checks do not prove a successful interactive `npx skills add`. Those need manual release checks.
 
@@ -43,7 +39,7 @@ platform differences have actually appeared: a Windows job once caught LOOP cach
 - [ ] Compatibility notes for existing `awe.json`, `FLOW.json` and numbered prompts
 - [ ] No new credentials, tokens, `.env`, `.awe/runs`, `.awe/cache`, drafts, local files, or private content in the package
 - [ ] Clear handling for deprecated options and previous installed versions
-- [ ] `npm run check` and `npm run test:distribution` green (plus GitHub CI), and the hand-run platform checks above for path, process or quoting changes
+- [ ] `npm run check` and `npm run test:distribution` pass locally, with the relevant platform checks for path, process or quoting changes
 - [ ] Changes linked to a GitHub Issue; installation behavior verified before claiming support
 
 ## Versioning and support
@@ -61,7 +57,7 @@ platform differences have actually appeared: a Windows job once caught LOOP cach
 
 1. Resolve blocking correctness/safety issues from [#2](https://github.com/wahengchang/ai-workflow-engine/issues/2) and [#3](https://github.com/wahengchang/ai-workflow-engine/issues/3), especially false-success and secret-leak concerns.
 2. Verify the version in `package.json` and README; choose prerelease / release version and changelog.
-3. Pass CI and run `npm pack --dry-run`; inspect the exact tarball manifest and packed content.
+3. Pass the local verification checks and run `npm pack --dry-run` to inspect the exact tarball manifest and packed content.
 4. Validate a real isolated-machine install from GitHub (pinned SHA) on macOS/Linux and one additional platform as applicable.
 5. On a suitable Node version, run `npx skills add wahengchang/ai-workflow-engine --list` and project/global installs for Codex and one other agent. Check Skill loads and `awe --help` fails helpfully when CLI is missing.
 6. Confirm npm account/scope permissions and choose controlled npm Trusted Publishing/OIDC or another approved credential process. Do not add broad write credentials to routine CI.
