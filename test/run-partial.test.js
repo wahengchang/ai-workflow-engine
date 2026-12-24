@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { workspace, put, run, resume, calls, countByStep, flow, agentCommand } from '../fixtures/helpers.mjs';
 import { cli } from '../src/cli.js';
@@ -311,6 +311,15 @@ test('untrusted session data is never used as a cache', async t => {
   assert.equal(state.executed, 1);
   assert.notEqual(state.session, 'cache-old');
   assert.notEqual(state.session, 'cache-forged');
+});
+
+test('run --step is rejected before a run is created or an executor is called', async t => {
+  const ws = await workspace(t, { '1.1-a.md': 'OUTPUT::a', '1.2-b.md': 'OUTPUT::b' });
+  for (const args of [['--step', '1.2'], ['--step=1.2'], ['--step'], ['--dry', '--step', '1.2']]) {
+    await assert.rejects(cli(['run', ws.dir, ...args], ws.dir), { code: 'CLI_USAGE', message: /Unknown flag --step for awe run/ }, args.join(' '));
+    await assert.rejects(stat(path.join(ws.dir, '.awe')), { code: 'ENOENT' }, `no run created: ${args.join(' ')}`);
+    assert.deepEqual(await calls(ws.log), [], `no executor call: ${args.join(' ')}`);
+  }
 });
 
 test('run option handling', async t => {
