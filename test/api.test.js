@@ -450,3 +450,19 @@ test('adopting a draft result clears the saved record\'s last failure', async t 
   const id = (await readdir(base)).find(name => name.startsWith('cache-'));
   assert.equal(JSON.parse(await readFile(path.join(base, id, 'session.json'), 'utf8')).records['1.1'].lastFailure, null);
 });
+
+test('reusing an UNTIL pass whose source run failed on a later pass reads that pass, in readRun and awe show', async t => {
+  const ws = await workspace(t, {
+    ...until2,
+    '1.1-g/1.1.1-a.md': 'FAIL_IF_EXISTS::block.flag\nWRITE::block.flag::x\nOUTPUT::pass-{n}',
+  });
+  const source = await awe.runWorkflow(ws.dir);
+  assert.deepEqual(source.invocations.map(item => item.status), ['COMPLETED', 'FAILED']);
+  const again = await awe.runWorkflow(ws.dir, { step: '1.1.1@1', reuseTarget: true });
+  assert.deepEqual([again.status, again.executed, again.reused], ['COMPLETED', 0, 1]);
+  for (const step of ['1.1.1', '1.1.1@1']) {
+    const read = await awe.readRun(ws.dir, { step });
+    assert.deepEqual([read.record.status, read.output], ['COMPLETED', 'pass-1'], step);
+  }
+  assert.equal((await cli(['show', ws.dir, '1.1.1'], ws.dir)).output, 'pass-1');
+});

@@ -116,7 +116,8 @@ async function originOf(root, record) {
     const source = await loadRun(root, record.reused.runId);
     const origin = source.steps?.[record.step ?? ''] ?? null;
     if (!origin) return record;
-    if (origin.artifact === record.artifact) return { ...origin, reused: record.reused, ...(record.format ? { format: record.format } : {}) };
+    // Same attempt, and it succeeded: a later attempt that failed leaves the earlier artifact in the summary.
+    if (origin.status === 'COMPLETED' && origin.artifact === record.artifact && origin.attempts === record.reused.attempt) return { ...origin, reused: record.reused, ...(record.format ? { format: record.format } : {}) };
     // The source run went on to another UNTIL pass, so its step summary is not the attempt that was reused.
     const attempt = source.invocations?.find(item => item.step === record.step && item.kind !== 'format' && item.action === 'EXECUTED' && item.attempt === record.reused.attempt);
     return attempt?.stderrTail ? { ...record, stderrTail: attempt.stderrTail } : record;
