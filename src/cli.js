@@ -1,14 +1,12 @@
 import path from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { loadEntry, findWorkflowRoot } from './entry.js';
-import { discoverWorkflow, flatten, outputLocations } from './discover.js';
+import { prepare } from './prepare.js';
 import { getPlan } from './runtime.js';
 import { runWorkflow, parseStepArg, displayAddress } from './engine.js';
 import { dryRun } from './dry.js';
 import { AweError } from './errors.js';
-import { validateTemplate, templateReferences } from './template.js';
 import { initWorkflow } from './init.js';
-import { validateReferences } from './preflight.js';
 import { resolveExecutor, resolveFormatter, noExecutorError } from './config.js';
 import { show, renderSteps, countsLine, cacheLine } from './show.js';
 import { jsonFiles } from './outputs.js';
@@ -167,39 +165,7 @@ const VALUE_HINT = {
 };
 
 // ── Shared steps ────────────────────────────────────────────────────────────
-// Everything that can be checked without calling an executor.
-async function prepare(cwd, dir) {
-  const found = await findWorkflowRoot(path.resolve(cwd, dir ?? '.'));
-  const entry = await loadEntry(found);
-  const tree = await discoverWorkflow(entry.root, { outputs: outputLocations(entry.config) });
-  // Check author-written syntax before any executor (and any paid calls) runs.
-  validateTemplate(entry.common ?? '', entry.commonLabel);
-  const sources = new Map();
-  for (const node of flatten(tree)) {
-    if (node.type === 'prompt') {
-      const text = await readFile(node.file, 'utf8');
-      validateTemplate(text, node.relative);
-      sources.set(node.file, text);
-    }
-    if (node.type === 'if') validateTemplate(node.config.test, `${node.relative}/FLOW.json (test)`);
-    if (node.type === 'until') validateTemplate(node.config.test, `${node.relative}/FLOW.json (test)`);
-  }
-  const outputs = await validateReferences(entry, tree, sources);
-  const promptNodes = flatten(tree).filter(node => node.type === 'prompt');
-  const promptIds = promptNodes.map(node => node.id);
-  // The steps whose prompt writes {{ common }}: only they get the shared text, and only they pay for it.
-  const commonUsers = promptNodes.filter(node => templateReferences(sources.get(node.file) ?? '').some(reference => reference.isCommon)).map(node => node.id);
-  const unused = entry.common !== undefined && entry.common.trim() && !commonUsers.length
-    ? ['awe.json has "common", but no prompt writes {{ common }}, so it is not sent to any step. Put {{ common }} in the prompts that need it.']
-    : [];
-  const jsonSteps = promptIds.filter(id => entry.settings.steps[id]?.json);
-  const idleFormatter = entry.settings.formatter && !jsonSteps.length
-    ? ['awe.json has "formatter", but no step declares "json", so it is never used.']
-    : [];
-  const legacy = (tree.legacyLoops ?? []).map(file => `${file} uses the old \"type\": \"loop\" with \"until\". It still runs, but write \"type\": \"until\" and name the checked value \"test\" instead (the same word an IF uses).`);
-  const warnings = [...entry.settings.warnings, ...legacy, ...unused, ...idleFormatter, ...tree.promptNameWarnings, ...(tree.ignoredEntries ?? []).map(file => `${file} is ignored: only the awe.json at the workflow root is used (its "common" text, inputs and executors). Move what you need into the root awe.json or into that folder's step prompts. (Running awe from inside ${path.dirname(file)} would treat that folder as a separate workflow.)`)];
-  return { entry, tree, promptIds, sources, outputs, warnings, commonUsers, jsonSteps };
-}
+const load = async (cwd, dir) => prepare(await findWorkflowRoot(path.resolve(cwd, dir ?? '.')));
 
 // JSON consumers (CI) do not read stderr: carry the warnings in the document itself.
 const withWarnings = (value, warnings) => (warnings.length ? { ...value, warnings } : value);
@@ -237,7 +203,7 @@ async function initCommand({ dir }, cwd, options = {}) {
 }
 
 async function checkCommand({ dir, flags }, cwd) {
-  const { entry, tree, promptIds, warnings, commonUsers, jsonSteps } = await prepare(cwd, dir);
+  const { entry, tree, promptIds, warnings, commonUsers, jsonSteps } = await load(cwd, dir);
   const plan = getPlan(tree);
   const names = new Set(['run', ...promptIds.map(id => entry.settings.steps[id]?.executor ?? 'run')]);
   const executors = [];
@@ -286,7 +252,7 @@ async function checkCommand({ dir, flags }, cwd) {
 }
 
 async function runCommand({ dir, step, flags }, cwd, options) {
-  const { entry, tree, promptIds, sources, outputs, warnings, jsonSteps } = await prepare(cwd, dir);
+  const { entry, tree, promptIds, sources, outputs, warnings, jsonSteps } = await load(cwd, dir);
   const target = step ? parseStepArg(step) : undefined;
 
   if (flags.dry) {
@@ -316,7 +282,7 @@ async function runCommand({ dir, step, flags }, cwd, options) {
     ...renderSteps(state, entry.root),
     countsLine(state),
   ];
-  if (state.error && !(state.invocations ?? []).some(item => item.error?.message === state.error.message)) {
+  if (state.error && !(state.invocations ?? []).some(item => !item.blocked && item.error?.message === state.error.message)) {
     lines.push(`Error  ${state.error.code}: ${state.error.message}`);
   }
   const next = nextHint(state, promptIds, entry, overrides);

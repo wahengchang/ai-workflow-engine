@@ -30,11 +30,24 @@ export const addressOf = (stepId, loops) => (loops.length ? `${stepId}@${loopKey
 export const FORMAT_SUFFIX = '~json';
 export const isFormatAddress = address => address.endsWith(FORMAT_SUFFIX);
 
+// A step that runs from unsaved text, or that can see the result of one, keeps its own cache record next to the saved
+// one, so trying a draft never retires a saved result. People see the plain step address.
+const DRAFT_SUFFIX = '~draft';
+const isDraftAddress = address => address.endsWith(DRAFT_SUFFIX);
+
 export function displayAddress(address) {
+  if (isDraftAddress(address)) return displayAddress(address.slice(0, -DRAFT_SUFFIX.length));
   if (isFormatAddress(address)) return displayAddress(address.slice(0, -FORMAT_SUFFIX.length));
   const at = address.indexOf('@');
   if (at < 0) return address;
   return `${address.slice(0, at)}@${[...address.slice(at + 1).matchAll(/=(\d+)/g)].map(m => m[1]).join('.')}`;
+}
+
+// state.error.step says "1.1 json" for a formatter failure (the CLI's next-step hint reads that). Callers of the API
+// get the plain step address and `kind` instead, as in the events.
+export function publicError(error) {
+  if (!error?.step?.endsWith(' json')) return error;
+  return { ...error, step: error.step.slice(0, -' json'.length), kind: 'format' };
 }
 
 export function parseStepArg(text) {
@@ -100,6 +113,23 @@ function event(sh, type, node, extra = {}) {
   sh.state.events.push({ at: new Date().toISOString(), type, node: node?.id ?? node?.relative ?? '', ...extra });
 }
 
+// Live events for a caller of the API. Unlike state.events they are sent only once the fact they report is durable
+// (intent saved, result committed, failure recorded). A listener gets a copy and can never affect the run.
+function notify(sh, type, info = {}) {
+  if (!sh.onEvent) return;
+  try {
+    const result = sh.onEvent(structuredClone({ schema: 1, runId: sh.state.runId, seq: ++sh.seq, at: new Date().toISOString(), type, ...info }));
+    if (typeof result?.catch === 'function') result.catch(() => {});
+  } catch { /* the listener's problem */ }
+}
+
+// For facts that only the run state holds so far (a reuse, a step that never started): save it, then tell.
+async function saveAndNotify(sh, type, info) {
+  if (!sh.onEvent) return;
+  await sh.store.save(sh.state);
+  notify(sh, type, info);
+}
+
 const hook = (sh, stage, info) => sh.hooks?.[stage]?.(info);
 
 // ── Entry point ─────────────────────────────────────────────────────────────
@@ -111,6 +141,9 @@ const hook = (sh, stage, info) => sh.hooks?.[stage]?.(info);
 //   step, iterations      the step to (re)run; omit both for the whole workflow
 //   cache                 true: reuse valid results; false: rerun everything. Default: on when a step
 //                         is named (you are iterating), off for a whole run (a clean pass)
+//   reuseTarget           true: the named step is reused too when its result is still valid. Default: it always runs
+//   drafted               ids of the steps whose text in `sources` is unsaved (see DRAFT_SUFFIX)
+//   onEvent               called with live events (see notify and docs/api.md)
 //   retry                 step addresses whose unknown outcome the user has checked
 // }
 export async function runWorkflow(entry, tree, options = {}) {
@@ -191,12 +224,14 @@ async function runInSession(entry, tree, { options, outputs, info, targetNode, i
     version: 2, runId: store.runId, workflow: entry.root, status: 'RUNNING',
     startedAt: new Date().toISOString(), finishedAt: null,
     cache: readCache, target: target ? { step: target.stepId, address: target.display } : null, stoppedAfter: null,
+    ...(target && readCache && options.reuseTarget ? { reuseTarget: true } : {}),
     executed: 0, reused: 0, session: session.id,
     input, steps: {}, events: [], invocations: [], error: null,
   };
   const sh = {
     state, store, session, entry, outputs, info, target, sources, readCache, salt,
-    signal: options.signal, hooks: options.hooks, acknowledged,
+    signal: options.signal, hooks: options.hooks, acknowledged, onEvent: options.onEvent, seq: 0,
+    reuseTarget: Boolean(options.reuseTarget), drafted: options.drafted ?? new Set(),
     resolveExecutor: options.resolveExecutor, resolveFormatter,
     commonDigest: sha256(entry.common ?? ''),
     inputDigest: session.data.compat.input,
@@ -205,6 +240,7 @@ async function runInSession(entry, tree, { options, outputs, info, targetNode, i
     formatAttempts: new Map(),
   };
   await store.initialize(state);
+  notify(sh, 'RUN_STARTED', { target: target?.display ?? null, ...(sh.drafted.size ? { drafts: [...sh.drafted] } : {}) });
   const context = { input, steps: {} };
   try {
     await walk(tree, context, sh, { loops: [], control: [], frames: [] });
@@ -219,6 +255,7 @@ async function runInSession(entry, tree, { options, outputs, info, targetNode, i
     state.finishedAt = new Date().toISOString();
     await store.save(state);
     await session.finish(state.runId);
+    notify(sh, 'RUN_FINISHED', { status: state.status, executed: state.executed, reused: state.reused, ...(state.error ? { error: publicError(state.error) } : {}) });
   }
   return state;
 }
@@ -354,8 +391,8 @@ function whyRan(record, now, table = REASONS) {
 }
 
 // ── Prompt steps ────────────────────────────────────────────────────────────
-function resultEntry(record, loaded, ord) {
-  return { output: loaded.output, artifact: loaded.artifact, ...(loaded.files ? { files: loaded.files } : {}), resultId: record.resultId, ord };
+function resultEntry(record, loaded, ord, draft) {
+  return { output: loaded.output, artifact: loaded.artifact, ...(loaded.files ? { files: loaded.files } : {}), resultId: record.resultId, ord, ...(draft ? { draft } : {}) };
 }
 
 // Load a cached result only if everything it points at is intact.
@@ -406,6 +443,11 @@ async function walkPrompt(node, context, sh, scope) {
     && scope.loops.every((loop, i) => loop.rel === target.loops[i].rel && loop.iter === target.loops[i].iter);
   const register = resultId => { for (const frame of scope.frames) frame.set(address, resultId); };
 
+  // The run records the drafts it actually got to, not every draft it was given.
+  if (sh.drafted.has(id) && !state.drafts?.includes(id)) (state.drafts ??= []).push(id);
+
+  const upstream = precontext(context, ord);
+  const draft = sh.drafted.has(id) || upstream.some(([, result]) => result.draft);
   const source = sh.sources.get(node.file);
   let prompt;
   try {
@@ -413,9 +455,10 @@ async function walkPrompt(node, context, sh, scope) {
   } catch (error) {
     // Nothing ran, so the cache is untouched; the step still shows up as failed in this run.
     const failure = { code: error.code ?? 'UNEXPECTED', message: error.message };
-    state.invocations.push({ address, step: id, invocation, action: 'EXECUTED', status: 'FAILED', error: failure });
+    state.invocations.push({ address, step: id, invocation, action: 'EXECUTED', status: 'FAILED', ...(draft ? { draft } : {}), error: failure });
     state.steps[id] = { ...(state.steps[id] ?? { attempts: 0 }), status: 'FAILED', source: node.relative, error: failure };
     event(sh, 'STEP_FAILED', node, { address, code: failure.code, message: failure.message });
+    await saveAndNotify(sh, 'STEP_FAILED', { step: id, address: displayAddress(address), ...(draft ? { draft } : {}), error: failure });
     error.step ??= displayAddress(address);
     throw error;
   }
@@ -424,7 +467,6 @@ async function walkPrompt(node, context, sh, scope) {
   // The command line (not its timeout) is part of the identity: another --model is another result.
   const executor = sh.resolveExecutor(id);
   const executorDigest = secretDigest(sh.salt, { argv: executor.argv });
-  const upstream = precontext(context, ord);
   const sourceReferences = templateReferences(source);
   const usesCommon = sourceReferences.some(ref => ref.isCommon);
   const references = sourceReferences.filter(ref => ref.stepId);
@@ -440,40 +482,66 @@ async function walkPrompt(node, context, sh, scope) {
   const partDigests = Object.fromEntries(Object.entries(parts).map(([key, value]) => [key, secretDigest(sh.salt, value)]));
   const upstreamDigest = digestOf(upstream.map(([step, result]) => [step, result.resultId]));
 
-  const record = session.ensure(address, id);
+  const slot = draft ? `${address}${DRAFT_SUFFIX}` : address;
+  const twin = draft ? address : `${address}${DRAFT_SUFFIX}`;
+  const about = { step: id, address: displayAddress(address), ...(draft ? { draft } : {}) };
+  // Called once the target has a result: the command stops here.
+  const stopHere = () => {
+    state.stoppedAfter = displayAddress(address);
+    event(sh, 'TARGET_DONE', node, { address });
+    return true;
+  };
+
+  const record = session.ensure(slot, id);
+  const mayReuse = sh.readCache && (!isTarget || sh.reuseTarget);
+  // A draft that has since been saved: same text, same upstream results, so the result already exists.
+  const tried = session.record(twin)?.latest;
+  if (mayReuse && !draft && record.latest?.fingerprint !== fingerprint && tried?.fingerprint === fingerprint && !(await loadCached(sh, tried, undefined, id)).reason) {
+    await session.adopt(slot, id, tried);
+  }
   let cacheProblem = null;
-  // The target is the thing being tested, so it always runs; everything else is reused when still valid
+  // The target is the thing being tested, so it always runs unless the caller asked to reuse it; everything else is reused when still valid
   // (unless the caller asked for no cache at all).
-  if (!isTarget && sh.readCache && record.latest?.fingerprint === fingerprint) {
+  if (mayReuse && record.latest?.fingerprint === fingerprint) {
     const cached = await loadCached(sh, record.latest, undefined, id);
     if (cached.reason) {
       event(sh, 'CACHE_INVALID', node, { address, reason: cached.reason });
       cacheProblem = cached.reason;
-      await session.invalidate(address, cached.reason);
+      await session.invalidate(slot, cached.reason);
     } else {
-      context.steps[id] = resultEntry(record.latest, cached, ord);
+      context.steps[id] = resultEntry(record.latest, cached, ord, draft);
       register(record.latest.resultId);
       const reused = { runId: record.latest.runId, attempt: record.latest.attempt, resultId: record.latest.resultId, at: record.latest.completedAt };
       const sourcePrompt = typeof record.latest.prompt === 'string' ? path.join(sh.entry.root, '.awe', 'runs', record.latest.runId, record.latest.prompt) : undefined;
-      state.invocations.push({ address, step: id, invocation, action: 'REUSED', status: 'COMPLETED', fingerprint, upstreamDigest, inputs, from: reused, resultId: record.latest.resultId, artifact: cached.artifact });
+      state.invocations.push({ address, step: id, invocation, action: 'REUSED', status: 'COMPLETED', ...(draft ? { draft } : {}), fingerprint, upstreamDigest, inputs, from: reused, resultId: record.latest.resultId, artifact: cached.artifact });
       state.steps[id] = { attempts: state.steps[id]?.attempts ?? 0, status: 'COMPLETED', source: node.relative, reused, ...(record.latest.executor ? { executor: record.latest.executor } : {}), ...(sourcePrompt ? { prompt: sourcePrompt } : {}), artifact: cached.artifact, outputPreview: cached.output.slice(0, 200), ...(cached.details ? { files: cached.details } : {}) };
       state.reused++;
       event(sh, 'STEP_REUSED', node, { address, ...reused });
+      await saveAndNotify(sh, 'STEP_REUSED', { ...about, resultId: reused.resultId, artifact: cached.artifact, from: reused });
       if (jsonDecl) await convertStep(node, context, sh, scope, { id, address, ord, jsonDecl, register });
-      return false;
+      return isTarget ? stopHere() : false;
     }
   }
 
-  if (record.unknown && !sh.acknowledged.has(address)) {
-    event(sh, 'UNKNOWN_EFFECT', node, { address, ...record.unknown });
-    throw new AweError('UNKNOWN_EFFECT', `Step ${displayAddress(address)} has an unknown outcome: its previous attempt (run ${record.unknown.runId}, attempt ${record.unknown.attempt}) ended with ${record.unknown.reason} after the command may have started, and its external effects cannot be known. AWE will not resend it on its own. Check what it may have changed, then run the same command again with --retry ${displayAddress(address)}`);
+  // Saved or draft, it is the same command with the same external effects: an unknown outcome of either blocks both.
+  const unsure = [slot, twin].find(key => session.record(key)?.unknown && !sh.acknowledged.has(key));
+  if (unsure) {
+    const unknown = session.record(unsure).unknown;
+    event(sh, 'UNKNOWN_EFFECT', node, { address, ...unknown });
+    const blocked = new AweError('UNKNOWN_EFFECT', `Step ${displayAddress(address)} has an unknown outcome: its previous attempt (run ${unknown.runId}, attempt ${unknown.attempt}) ended with ${unknown.reason} after the command may have started, and its external effects cannot be known. AWE will not resend it on its own. Check what it may have changed, then run the same command again with --retry ${displayAddress(address)}`);
+    blocked.step = displayAddress(address);
+    const failure = { code: blocked.code, message: blocked.message };
+    state.invocations.push({ address, step: id, invocation, action: 'EXECUTED', status: 'FAILED', blocked: true, unknownOutcome: true, ...(draft ? { draft } : {}), error: failure });
+    state.steps[id] = { attempts: state.steps[id]?.attempts ?? 0, status: 'FAILED', blocked: true, source: node.relative, error: failure };
+    await saveAndNotify(sh, 'STEP_FAILED', { ...about, error: failure, unknownOutcome: true });
+    throw blocked;
   }
 
   const attempt = (state.steps[id]?.attempts ?? 0) + 1;
   const startedAt = new Date().toISOString();
   // Why this step runs although a cache is in use: the one thing a person cannot see from the output.
-  const reason = isTarget || !sh.readCache ? undefined : cacheProblem ? `its stored result is unusable: ${cacheProblem}` : whyRan(record, partDigests);
-  const entryState = { address, step: id, invocation, attempt, action: 'EXECUTED', status: 'RUNNING', executor: executor.name, ...(reason ? { reason } : {}), fingerprint, upstreamDigest, inputs, startedAt, isTarget };
+  const reason = !mayReuse ? undefined : cacheProblem ? `its stored result is unusable: ${cacheProblem}` : whyRan(record, partDigests);
+  const entryState = { address, step: id, invocation, attempt, action: 'EXECUTED', status: 'RUNNING', executor: executor.name, ...(reason ? { reason } : {}), ...(draft ? { draft } : {}), fingerprint, upstreamDigest, inputs, startedAt, isTarget };
   state.invocations.push(entryState);
   state.steps[id] = { ...(state.steps[id] ?? {}), attempts: attempt, status: 'RUNNING', source: node.relative, executor: executor.name };
   delete state.steps[id].error;
@@ -490,9 +558,10 @@ async function walkPrompt(node, context, sh, scope) {
     // "storePrompts": false keeps it only for the moment the command needs it.
     if (keepPrompt || needsPromptFile(executor.argv, prompt)) promptFile = await sh.store.prompt(id, attempt, prompt);
     if (keepPrompt) { state.steps[id].prompt = promptFile; entryState.prompt = promptFile; }
-    await session.begin(address, id, { runId: state.runId, attempt, fingerprint, startedAt });
+    await session.begin(slot, id, { runId: state.runId, attempt, fingerprint, startedAt }, twin);
     began = true;
     await sh.store.save(state);
+    notify(sh, 'STEP_STARTED', { ...about, attempt });
     await hook(sh, 'afterIntent', { address });
     const before = decls.length ? await snapshotOutputs(sh.entry.root, decls) : null;
     phase = 'execute';
@@ -521,14 +590,15 @@ async function walkPrompt(node, context, sh, scope) {
     await sh.store.save(state);
     await hook(sh, 'beforeCommit', { address });
     // The commit is the only thing that makes a result reusable, and it is a single atomic file replace.
-    await session.commit(address, {
+    await session.commit(slot, {
       resultId, runId: state.runId, attempt, fingerprint, parts: partDigests, completedAt: finishedAt, executor: executor.name,
       ...(keepPrompt && promptFile ? { prompt: path.relative(sh.store.dir, promptFile) } : {}),
       artifact: { path: path.relative(sh.store.dir, artifact), sha256: sha256(bytes), size: bytes.length },
       ...(files ? { files: Object.fromEntries(Object.entries(files).map(([name, file]) => [name, { ...file, path: path.relative(sh.store.dir, file.path) }])) } : {}),
     });
+    notify(sh, 'STEP_COMPLETED', { ...about, attempt, resultId, artifact });
     await hook(sh, 'afterCommit', { address });
-    context.steps[id] = { output, artifact, ...(files ? { files: filePaths(files) } : {}), resultId, ord };
+    context.steps[id] = { output, artifact, ...(files ? { files: filePaths(files) } : {}), resultId, ord, ...(draft ? { draft } : {}) };
     register(resultId);
   } catch (error) {
     const interrupted = error.code === 'RUN_INTERRUPTED';
@@ -544,8 +614,9 @@ async function walkPrompt(node, context, sh, scope) {
     Object.assign(entryState, { status: interrupted ? 'INTERRUPTED' : 'FAILED', finishedAt: new Date().toISOString(), error: { code: error.code ?? 'UNEXPECTED', message: error.message }, ...(tail ? { stderrTail: tail } : {}) });
     state.steps[id] = { ...state.steps[id], status: interrupted ? 'INTERRUPTED' : 'FAILED', error: entryState.error, ...(tail ? { stderrTail: tail } : {}) };
     event(sh, interrupted ? 'STEP_INTERRUPTED' : 'STEP_FAILED', node, { address, attempt, code: error.code ?? 'UNEXPECTED', message: error.message });
-    if (began) await session.fail(address, { runId: state.runId, attempt, code: error.code ?? 'UNEXPECTED', message: error.message, unknown: unknownEffect });
+    if (began) await session.fail(slot, { runId: state.runId, attempt, code: error.code ?? 'UNEXPECTED', message: error.message, unknown: unknownEffect });
     await sh.store.save(state);
+    notify(sh, interrupted ? 'STEP_INTERRUPTED' : 'STEP_FAILED', { ...about, attempt, error: entryState.error, ...(unknownEffect ? { unknownOutcome: true } : {}) });
     error.step ??= displayAddress(address);
     error.stderrTail ??= tail;
     throw error;
@@ -555,12 +626,7 @@ async function walkPrompt(node, context, sh, scope) {
   // The step succeeded. If it declares JSON, its text now goes through the formatter; the step is only done
   // (and a --target stop only happens) once that has worked, and a failure stops everything after it.
   if (jsonDecl) await convertStep(node, context, sh, scope, { id, address, ord, jsonDecl, register });
-  if (isTarget) {
-    state.stoppedAfter = displayAddress(address);
-    event(sh, 'TARGET_DONE', node, { address });
-    return true;
-  }
-  return false;
+  return isTarget ? stopHere() : false;
 }
 
 // ── The formatter of a "json" step ──────────────────────────────────────────
@@ -574,6 +640,7 @@ async function convertStep(node, context, sh, scope, main) {
   const { state, session } = sh;
   const caddress = `${address}${FORMAT_SUFFIX}`;
   const invocation = loopKey(scope.loops);
+  const about = { step: id, address: displayAddress(address), kind: 'format' };
   const formatter = sh.resolveFormatter(id);
   const step = context.steps[id];
   const schemaText = JSON.stringify(jsonDecl);
@@ -606,6 +673,7 @@ async function convertStep(node, context, sh, scope, main) {
         state.invocations.push({ address: caddress, step: id, kind: 'format', invocation, action: 'EXECUTED', status: 'FAILED', error: failure });
         state.steps[id].format = { status: 'FAILED', attempts: 0, executor: 'formatter', error: failure };
         event(sh, 'STEP_FAILED', node, { address: caddress, code: failure.code, message: failure.message });
+        await saveAndNotify(sh, 'STEP_FAILED', { ...about, error: failure });
         error.step ??= `${displayAddress(address)} json`;
         throw error;
       }
@@ -613,6 +681,7 @@ async function convertStep(node, context, sh, scope, main) {
       state.steps[id].format = { status: 'COMPLETED', attempts: 0, reused, executor: 'formatter', artifact: cached.artifact, ...(jsonFile ? { file: jsonFile } : {}), ...(sourcePrompt ? { prompt: sourcePrompt } : {}) };
       state.reused++;
       event(sh, 'STEP_REUSED', node, { address: caddress, ...reused });
+      await saveAndNotify(sh, 'STEP_REUSED', { ...about, resultId: reused.resultId, artifact: cached.artifact, from: reused });
       context.steps[id] = { ...context.steps[id], json: cached.json, jsonArtifact: cached.artifact, resultId: record.latest.resultId };
       register(record.latest.resultId);
       return;
@@ -621,7 +690,12 @@ async function convertStep(node, context, sh, scope, main) {
 
   if (record.unknown && !sh.acknowledged.has(caddress)) {
     event(sh, 'UNKNOWN_EFFECT', node, { address: caddress, ...record.unknown });
-    throw Object.assign(new AweError('UNKNOWN_EFFECT', `The formatter of step ${displayAddress(address)} has an unknown outcome: its previous attempt (run ${record.unknown.runId}, attempt ${record.unknown.attempt}) ended with ${record.unknown.reason} after the command may have started, and its external effects cannot be known. AWE will not resend it on its own. Check what it may have changed, then run the same command again with --retry ${displayAddress(address)}`), { step: `${displayAddress(address)} json` });
+    const blocked = Object.assign(new AweError('UNKNOWN_EFFECT', `The formatter of step ${displayAddress(address)} has an unknown outcome: its previous attempt (run ${record.unknown.runId}, attempt ${record.unknown.attempt}) ended with ${record.unknown.reason} after the command may have started, and its external effects cannot be known. AWE will not resend it on its own. Check what it may have changed, then run the same command again with --retry ${displayAddress(address)}`), { step: `${displayAddress(address)} json` });
+    const failure = { code: blocked.code, message: blocked.message };
+    state.invocations.push({ address: caddress, step: id, kind: 'format', invocation, action: 'EXECUTED', status: 'FAILED', blocked: true, unknownOutcome: true, error: failure });
+    state.steps[id].format = { status: 'FAILED', attempts: 0, blocked: true, executor: 'formatter', error: failure };
+    await saveAndNotify(sh, 'STEP_FAILED', { ...about, error: failure, unknownOutcome: true });
+    throw blocked;
   }
 
   // Attempts count across the run (an UNTIL group runs the formatter once per iteration), so file names never collide.
@@ -649,6 +723,7 @@ async function convertStep(node, context, sh, scope, main) {
     await session.begin(caddress, id, { runId: state.runId, attempt, fingerprint, startedAt });
     began = true;
     await sh.store.save(state);
+    notify(sh, 'STEP_STARTED', { ...about, attempt });
     await hook(sh, 'afterIntent', { address: caddress });
     phase = 'execute';
     const output = await executePrompt(prompt, {
@@ -682,6 +757,7 @@ async function convertStep(node, context, sh, scope, main) {
       ...(keepPrompt && promptFile ? { prompt: path.relative(sh.store.dir, promptFile) } : {}),
       artifact: { path: path.relative(sh.store.dir, artifact), sha256: sha256(bytes), size: bytes.length },
     });
+    notify(sh, 'STEP_COMPLETED', { ...about, attempt, resultId, artifact });
     await hook(sh, 'afterCommit', { address: caddress });
     context.steps[id] = { ...context.steps[id], json, jsonArtifact: artifact, resultId };
     register(resultId);
@@ -699,6 +775,7 @@ async function convertStep(node, context, sh, scope, main) {
     event(sh, interrupted ? 'STEP_INTERRUPTED' : 'STEP_FAILED', node, { address: caddress, attempt, code: failure.code, message: failure.message });
     if (began) await session.fail(caddress, { runId: state.runId, attempt, code: failure.code, message: failure.message, unknown: unknownEffect });
     await sh.store.save(state);
+    notify(sh, interrupted ? 'STEP_INTERRUPTED' : 'STEP_FAILED', { ...about, attempt, error: failure, ...(unknownEffect ? { unknownOutcome: true } : {}) });
     error.step ??= `${displayAddress(address)} json`;
     error.stderrTail ??= tail;
     throw error;

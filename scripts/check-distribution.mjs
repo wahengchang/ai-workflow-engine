@@ -40,14 +40,14 @@ try {
   const packed = JSON.parse(runNpm(['pack', '--json', '--ignore-scripts', '--pack-destination', temp]));
   assert.equal(packed.length, 1, 'npm pack should create exactly one tarball');
   const items = packed[0].files.map(f => f.path);
-  for (const expected of ['package.json', 'bin/awe.js', 'src/runtime.js', 'README.md', 'docs/installation.md', 'docs/maintenance.md', 'docs/cli.md', 'src/engine.js', 'src/cache.js', 'src/command.js', 'src/config.js', 'src/show.js', 'src/json-output.js', 'src/outputs.js', 'examples/content-generation/awe.json']) {
+  for (const expected of ['package.json', 'bin/awe.js', 'src/runtime.js', 'README.md', 'docs/installation.md', 'docs/maintenance.md', 'docs/cli.md', 'src/api.js', 'src/prepare.js', 'src/engine.js', 'src/cache.js', 'src/command.js', 'src/config.js', 'src/show.js', 'src/json-output.js', 'src/outputs.js', 'examples/content-generation/awe.json']) {
     assert.ok(items.includes(expected), `Missing from npm package: ${expected}`);
   }
   const excluded = items.filter(p => /(^|\/)(\.awe|\.git|node_modules|test|fixtures|\.github|scripts|\.agents)(\/|$)/.test(p) || /(^|\/)(\.env|\.npmrc)(\.|$)/.test(p));
   assert.deepEqual(excluded, [], `Unexpected development or sensitive files in npm package: ${excluded.join(', ')}`);
   // Drafts and planning notes are not part of the product; only these docs ship.
   const docs = items.filter(p => p.startsWith('docs/')).sort();
-  assert.deepEqual(docs, ['docs/cli.md', 'docs/installation.md', 'docs/maintenance.md'], 'Unexpected documents in npm package');
+  assert.deepEqual(docs, ['docs/api.md', 'docs/cli.md', 'docs/installation.md', 'docs/maintenance.md'], 'Unexpected documents in npm package');
   assert.deepEqual(items.filter(p => /(^|\/)draf/i.test(p) || /\.(jsonl|log)$/.test(p) || /(^|\/)\.salt$/.test(p) || /session\.json$/.test(p)), [], 'Drafts or execution data in npm package');
 
   const prefix = path.join(temp, 'isolated');
@@ -56,6 +56,11 @@ try {
   assert.match(runBin(prefix, ['--help']), /awe/i);
   const example = path.join(prefix, 'node_modules', '@wahengchang', 'ai-workflow-engine', 'examples', 'content-generation');
   assert.match(runBin(prefix, ['check', example]), /VALID/);
+
+  // The public API resolves by package name, and internal modules do not.
+  const viaApi = code => execFileSync(process.execPath, ['--input-type=module', '-e', code], { cwd: prefix, encoding: 'utf8' }).trim();
+  assert.equal(viaApi(`const awe = await import('@wahengchang/ai-workflow-engine'); console.log(awe.API_VERSION, (await awe.loadWorkflow(${JSON.stringify(example)})).steps.length > 0);`), '1 true');
+  assert.equal(viaApi("console.log(await import('@wahengchang/ai-workflow-engine/src/engine.js').catch(error => error.code));"), 'ERR_PACKAGE_PATH_NOT_EXPORTED');
 
   // Exercise npm's actual bin resolution, not just node <installed>/bin/awe.js.
   assert.match(runNpm(['exec', '--prefix', prefix, '--offline', '--', 'awe', '--help'], temp), /awe/i);

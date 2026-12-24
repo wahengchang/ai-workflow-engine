@@ -235,6 +235,8 @@ Exit codes: 0 ok, 1 a step failed, 2 usage/configuration problem, 129/130/143 in
 
 A compatible Skill wrapper is provided at `.agents/skills/awe/SKILL.md`.
 
+Programs such as a visual editor can drive AWE from Node.js instead: live run events, reuse of the named step and unsaved prompt drafts are described in [docs/api.md](docs/api.md).
+
 ## Development
 
 ```sh

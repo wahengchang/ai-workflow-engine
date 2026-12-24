@@ -120,12 +120,24 @@ export class CacheSession {
   }
   // Intent is durable before the executor starts. It also retires the previous success: if this
   // attempt fails or crashes, the old result must never be silently used again.
-  async begin(address, stepId, intent) {
+  // `twin` is the same step's other record (saved or draft): the caller has checked that its unknown outcome, if any,
+  // was acknowledged, and one acknowledgement covers both.
+  async begin(address, stepId, intent, twin) {
     const record = this.ensure(address, stepId);
+    if (this.data.records[twin]) this.data.records[twin].unknown = null;
     if (record.latest) this.#history(record, { status: 'SUPERSEDED', resultId: record.latest.resultId, runId: record.latest.runId, attempt: record.latest.attempt });
     record.latest = null;
     record.unknown = null;
     record.pending = intent;
+    await this.save();
+  }
+  // Takes over a result recorded under another address whose fingerprint is identical (a draft that was then saved).
+  async adopt(address, stepId, latest) {
+    const record = this.ensure(address, stepId);
+    if (record.latest) this.#history(record, { status: 'SUPERSEDED', resultId: record.latest.resultId, runId: record.latest.runId, attempt: record.latest.attempt });
+    record.latest = structuredClone(latest);
+    record.lastFailure = null;
+    this.#history(record, { status: 'ADOPTED', resultId: latest.resultId, runId: latest.runId, attempt: latest.attempt });
     await this.save();
   }
   async commit(address, latest) {
