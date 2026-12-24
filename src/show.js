@@ -96,6 +96,7 @@ export function countsLine(state) {
 export function cacheLine(state) {
   const target = state.target?.address;
   if (state.cache) {
+    if (state.reuseTarget) return `on — valid steps are reused, ${target} included`;
     return target
       ? `on — upstream reused, ${target} always runs (--no-cache reruns everything)`
       : 'on — valid steps are reused (--no-cache reruns everything)';
@@ -178,6 +179,7 @@ export async function show(root, { step, occurrence, runId, prompt = false, err 
       `Run     ${state.runId}`,
       `Status  ${state.status}${state.error ? ` — ${state.error.code}: ${firstLine(state.error.message)}` : ''}`,
       `Cache   ${cacheLine(state)}`,
+      ...(state.drafts?.length ? [`Draft   ran with unsaved text for ${state.drafts.join(', ')}; saved results were kept`] : []),
       '',
       ...renderSteps(state, root),
       countsLine(state),

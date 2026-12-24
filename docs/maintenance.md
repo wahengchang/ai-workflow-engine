@@ -11,6 +11,7 @@ This policy defines how to keep the **CLI** and **Agent Skill** usable over time
 | Agent behavior | `.agents/skills/awe/SKILL.md` | Keep valid Agent Skills frontmatter; verify discoverability |
 | Workflow syntax | `src/discover.js`, `src/template.js`, `src/runtime.js` | Version semantics and add regression fixtures |
 | Run engine, result cache and output files | `src/engine.js`, `src/cache.js`, `src/outputs.js`, `src/executor.js`, `src/command.js`, `src/config.js`, `docs/cli.md` | Keep `docs/cli.md`, README, SKILL.md and `test/run-partial.test.js`, `test/recovery.test.js`, `test/outputs.test.js`, `test/cli.test.js` in step; changing the fingerprint or session schema needs a migration note and a `SESSION_SCHEMA` bump |
+| Programming interface | `src/api.js`, `docs/api.md` | The only public import (`exports` in `package.json`). Additive changes keep `API_VERSION`; anything an existing caller could misread bumps it. Keep `test/api.test.js` in step |
 | Installation and upgrades | `docs/installation.md` | Separate tested, candidate and unpublished routes |
 | Long-term distribution policy | `docs/maintenance.md` | Update when versioning, support or release changes |
 | User-facing summary | `README.md` | Summarize and link rather than duplicating all procedures |
