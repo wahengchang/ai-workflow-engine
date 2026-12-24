@@ -6,7 +6,9 @@ For programs that drive AWE, such as a visual editor. The `awe` command does not
 import { API_VERSION, loadWorkflow, runWorkflow, readRun } from '@wahengchang/ai-workflow-engine';
 ```
 
-Only this entry point is public. Check `API_VERSION` (currently `1`) before using it. Every `dir` is the folder that holds `awe.json`. Failures are `AweError` objects with a stable `code`.
+Only this entry point is public. Check `API_VERSION` (currently `1`) before using it. Every `dir` is the folder that holds `awe.json`. Failures are `AweError` objects with a stable `code`; an argument of the wrong type or an empty string is `INVALID_ARGUMENT` (`INVALID_DRAFT` for `drafts`).
+
+A step address is `"1.2"`, or `"2.1.1@2"` for one pass of an UNTIL group (outer to inner: `"2.1.1@1.3"`). Events, the run state and `readRun` all use this form; the formatter of a `json` step has its step's address and `kind: "format"`.
 
 ## loadWorkflow(dir, { drafts })
 
@@ -16,7 +18,7 @@ Loads and checks the workflow. Calls nothing, writes nothing. Returns:
 |---|---|
 | `root` | Absolute workflow folder |
 | `revision` | Changes when `awe.json`, a `FLOW.json` or a saved prompt changes. Drafts do not change it |
-| `tree` | Nested `{ type, id, path, children }` |
+| `tree` | Nested `{ type, id, path, children }`. It does not say which child of an IF is `then` or `else`, nor what an IF or UNTIL tests; read the group's `FLOW.json` for that |
 | `steps` | `{ id, path, source, draft, references, json, outputs }` per prompt; `references` lists the step IDs its template reads |
 | `warnings` | The same warnings `awe check` prints |
 
@@ -25,7 +27,7 @@ Loads and checks the workflow. Calls nothing, writes nothing. Returns:
 | Option | Default | Meaning |
 |---|---|---|
 | `step` | whole workflow | Run up to this step, e.g. `"1.2"` or `"2.1.1@2"` |
-| `cache` | on with `step`, else off | Reuse valid results. `false` runs everything on the way again |
+| `cache` | on with `step` or `drafts`, else off | Reuse valid results. `false` runs everything on the way again; with `drafts` that also reruns the saved steps before them, which makes the saved results after those stale |
 | `reuseTarget` | `false` | Also reuse the named step when its result is still valid. Repeating an unchanged request then calls nothing |
 | `drafts` | none | `{ stepId: text }`, unsaved prompts for this run only |
 | `input` | from `awe.json` | Input overrides |
@@ -43,7 +45,7 @@ If nothing could start (invalid workflow or draft, `CACHE_BUSY`, `RETRY_UNKNOWN`
 |---|---|
 | `runId`, `status`, `finishedAt` | `status` is `RUNNING`, `COMPLETED`, `FAILED` or `INTERRUPTED` |
 | `executed`, `reused` | Counts |
-| `error` | `null`, or `{ code, message, step }` (`step` when one step caused it) |
+| `error` | `null`, or `{ code, message, step, kind }` (`step` when one step caused it; `kind` is `"format"` when it was its formatter) |
 | `drafts` | IDs of the drafted steps this run got to; absent when none |
 | `invocations` | One per step the run reached, in order: `step`, `address`, `action` (`EXECUTED` or `REUSED`), `status`, and when they apply `kind` (`"format"`), `draft`, `artifact` (path of the output), `from`, `error`, `unknownOutcome` |
 
@@ -67,15 +69,15 @@ Each event is `{ schema: 1, runId, seq, at, type, ... }`. `seq` starts at 1 and 
 | `STEP_STARTED` | `step`, `address`, `attempt`, `draft` |
 | `STEP_REUSED` | `step`, `address`, `resultId`, `artifact`, `draft`, `from` (`runId`, `attempt`, `at` of the run that made it) |
 | `STEP_COMPLETED` | `step`, `address`, `attempt`, `resultId`, `artifact`, `draft` |
-| `STEP_FAILED`, `STEP_INTERRUPTED` | `step`, `address`, `attempt`, `error`, `unknownOutcome` |
+| `STEP_FAILED`, `STEP_INTERRUPTED` | `step`, `address`, `attempt`, `draft`, `error`, `unknownOutcome` |
 | `RUN_FINISHED` | `status`, `executed`, `reused`, `error` |
 
-The formatter of a `json` step sends its own step events with `kind: "format"`. A step that fails before its command starts (a template error, `UNKNOWN_EFFECT`) sends `STEP_FAILED` without `STEP_STARTED` or `attempt`. `artifact` is the path of the saved output. An event is sent only after what it reports has been saved, and the listener gets its own copy. Events are not replayed; after a lost connection, use `readRun`.
+The formatter of a `json` step sends its own step events with `kind: "format"`. A step that fails before its command starts (a template error, `UNKNOWN_EFFECT`) sends `STEP_FAILED` without `STEP_STARTED` or `attempt`, and is in `invocations` as `FAILED`. `unknownOutcome` means the step will not run again until `retry` names it. `artifact` is the path of the saved output. An event is sent only after what it reports has been saved, and the listener gets its own copy. Events are not replayed; after a lost connection, use `readRun`.
 
 ## readRun(dir, { runId, step })
 
-Returns `{ runId, state }`, or `null` when nothing has run. Without `runId` it is the newest run, which may be a draft (`state.drafts` lists the drafted steps). With `step` it adds `record`, the full `output` (`null` unless the step completed), and the `prompt` that was really sent (`null` with `"storePrompts": false`), all as of that run. Inside an UNTIL group, `"2.1.1@2"` names one pass, as event addresses do; without `@` it is the last one.
+Returns `{ runId, state }`, or `null` when nothing has run. Without `runId` it is the newest run, which may be a draft (`state.drafts` lists the drafted steps). With `step` it adds `record`, the full `output` (`null` unless the step completed), and the `prompt` that was really sent (`null` with `"storePrompts": false`), all as of that run. Inside an UNTIL group, `"2.1.1@2"` names one pass, as event addresses do; without `@` it is the last pass that run got to.
 
 ## Limits
 
-Runs of one workflow with the same input take turns (`CACHE_BUSY`). A step depends on every step before it in the workflow order, even one its prompt does not mention, so some graphs cannot be written without extra calls.
+There is no call that lists past runs: keep the `runId`s you need. Runs of one workflow with the same input take turns (`CACHE_BUSY`). A step depends on every step before it in the workflow order, even one its prompt does not mention, so some graphs cannot be written without extra calls.

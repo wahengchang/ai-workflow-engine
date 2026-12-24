@@ -136,6 +136,7 @@ export class CacheSession {
     const record = this.ensure(address, stepId);
     if (record.latest) this.#history(record, { status: 'SUPERSEDED', resultId: record.latest.resultId, runId: record.latest.runId, attempt: record.latest.attempt });
     record.latest = structuredClone(latest);
+    record.lastFailure = null;
     this.#history(record, { status: 'ADOPTED', resultId: latest.resultId, runId: latest.runId, attempt: latest.attempt });
     await this.save();
   }

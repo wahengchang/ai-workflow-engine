@@ -53,8 +53,10 @@ const firstLine = text => String(text).split('\n', 1)[0];
 export function renderSteps(state, root) {
   const rel = file => (file ? path.relative(root, file) : '');
   const lines = [];
-  const width = (state.invocations ?? []).some(item => isFormatAddress(item.address)) ? 8 : 7;
-  for (const item of state.invocations ?? []) {
+  // A step refused for an unknown outcome never started: the run's error line reports it, not the step list.
+  const invocations = (state.invocations ?? []).filter(item => !item.blocked);
+  const width = invocations.some(item => isFormatAddress(item.address)) ? 8 : 7;
+  for (const item of invocations) {
     // A step's formatter is listed right under it: its time, whether it came from the cache, and its own failure.
     const name = (isFormatAddress(item.address) ? `${displayAddress(item.address)} json` : displayAddress(item.address)).padEnd(width);
     if (item.action === 'REUSED') {
@@ -84,7 +86,7 @@ export function renderSteps(state, root) {
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 // One vocabulary: when an UNTIL group made some step run more than once, the counts are runs of a step, not steps.
 export function countsLine(state) {
-  const items = state.invocations ?? [];
+  const items = (state.invocations ?? []).filter(item => !item.blocked);
   const steps = items.filter(item => item.kind !== 'format');
   const formats = items.filter(item => item.kind === 'format').length;
   const repeats = steps.length > new Set(steps.map(item => item.step)).size;
@@ -113,7 +115,11 @@ async function originOf(root, record) {
   try {
     const source = await loadRun(root, record.reused.runId);
     const origin = source.steps?.[record.step ?? ''] ?? null;
-    return origin ? { ...origin, reused: record.reused, ...(record.format ? { format: record.format } : {}) } : record;
+    if (!origin) return record;
+    if (origin.artifact === record.artifact) return { ...origin, reused: record.reused, ...(record.format ? { format: record.format } : {}) };
+    // The source run went on to another UNTIL pass, so its step summary is not the attempt that was reused.
+    const attempt = source.invocations?.find(item => item.step === record.step && item.kind !== 'format' && item.action === 'EXECUTED' && item.attempt === record.reused.attempt);
+    return attempt?.stderrTail ? { ...record, stderrTail: attempt.stderrTail } : record;
   } catch {
     return record;
   }
@@ -136,11 +142,11 @@ async function formatSection(format) {
 }
 
 // `awe show 1.1.1@2`: one UNTIL-group occurrence, found among the invocations a run recorded.
-async function occurrenceOf(root, states, step, wanted, need) {
+async function occurrenceOf(root, states, step, wanted, need, blocked) {
   const seen = new Set();
   for (const state of states) {
     for (const item of [...(state.invocations ?? [])].reverse()) {
-      if (item.step !== step || item.kind === 'format') continue;
+      if (item.step !== step || item.kind === 'format' || (item.blocked && !blocked)) continue;
       const shown = displayAddress(item.address);
       seen.add(shown);
       if (shown !== wanted) continue;
@@ -151,7 +157,7 @@ async function occurrenceOf(root, states, step, wanted, need) {
       }
       if (need === 'text' ? outputArtifact(record) : need === 'prompt' ? record.prompt : true) {
         // The formatter of the same occurrence, if the step declares JSON.
-        const format = [...(state.invocations ?? [])].reverse().find(other => other.kind === 'format' && other.step === step && displayAddress(other.address) === wanted);
+        const format = [...(state.invocations ?? [])].reverse().find(other => other.kind === 'format' && (blocked || !other.blocked) && other.step === step && displayAddress(other.address) === wanted);
         return { runId: state.runId, record, format };
       }
     }
@@ -168,7 +174,7 @@ async function onlyPart(only, step, raw, format) {
   return { output: await readText(format.artifact), code: 0 };
 }
 
-export async function show(root, { step, occurrence, runId, prompt = false, err = false, json = false, only } = {}) {
+export async function show(root, { step, occurrence, runId, prompt = false, err = false, json = false, only, blocked = false } = {}) {
   const states = await runsNewestFirst(root, runId);
   if (!states.length) throw new AweError('RUN_NOT_FOUND', 'Nothing has run yet in this workflow.\nNext: awe run 1.1   (or preview the prompts first: awe run --dry)');
 
@@ -190,7 +196,7 @@ export async function show(root, { step, occurrence, runId, prompt = false, err 
 
   const wantsText = !prompt && !err && !json;
   if (occurrence) {
-    const { runId: foundIn, record, format } = await occurrenceOf(root, states, step, occurrence, wantsText ? 'text' : prompt ? 'prompt' : 'any');
+    const { runId: foundIn, record, format } = await occurrenceOf(root, states, step, occurrence, wantsText ? 'text' : prompt ? 'prompt' : 'any', blocked);
     if (json) return { output: JSON.stringify({ run: foundIn, step: occurrence, ...record, ...(format ? { format } : {}) }, null, 2), code: 0 };
     if (prompt) return { output: format?.prompt ? `${section('prompt', await readText(record.prompt))}\n\n${section('json prompt', await readText(format.prompt))}` : await readText(record.prompt), code: 0 };
     if (err) return { output: format?.stderrTail ? `${section('stderr', record.stderrTail ?? '')}\n\n${section('json stderr', format.stderrTail)}` : record.stderrTail ?? '', code: 0 };
@@ -203,7 +209,8 @@ export async function show(root, { step, occurrence, runId, prompt = false, err 
   // A step's result may come from an earlier run (a later run reused it), so look back through runs.
   const holder = states.find(state => {
     const found = state.steps?.[step];
-    if (!found) return false;
+    // `awe show` looks past a refused attempt to the one that left something to read; readRun reports the run as it was.
+    if (!found || (found.blocked && !blocked)) return false;
     return wantsText ? outputArtifact(found) : true;
   });
   if (!holder) {
@@ -211,6 +218,7 @@ export async function show(root, { step, occurrence, runId, prompt = false, err 
     throw new AweError('STEP_NOT_FOUND', `Step ${step} has no ${wantsText ? 'result' : 'record'} yet${known.length ? ` (steps seen so far: ${known.join(', ')})` : ''}.\nNext: awe run ${step}`);
   }
   const found = await originOf(root, { ...holder.steps[step], step });
+  if (found.format?.blocked && !blocked) delete found.format;
   if (json) return { output: JSON.stringify({ run: holder.runId, step, ...found }, null, 2), code: 0 };
   if (prompt) {
     if (!found.prompt) throw new AweError('PROMPT_NOT_STORED', `The prompt of step ${step} was not saved ("storePrompts": false in awe.json). Preview it with: awe run ${step} --dry`);

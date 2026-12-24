@@ -153,7 +153,7 @@ test('a cancelled draft blocks draft and saved text until one retry acknowledges
     const blocked = await press(ws, options);
     assert.equal(blocked.error.code, 'UNKNOWN_EFFECT');
     assert.equal(blocked.error.step, '1.2');
-    assert.equal(blocked.steps['1.2'], undefined);
+    assert.equal(blocked.invocations.at(-1).unknownOutcome, true);
   }
   const retried = await called(ws, () => press(ws, { reuseTarget: false, retry: ['1.2'] }));
   assert.equal(retried.state.status, 'COMPLETED');
@@ -321,4 +321,132 @@ test('readRun: one pass of an UNTIL group, and a run that is still being created
   assert.equal((await awe.readRun(ws.dir, { step: '1.1.1' })).output, 'pass-2');
   await put(ws.dir, '.awe/runs/9999-new/artifacts/x', '');
   assert.equal((await awe.readRun(ws.dir)).runId, state.runId);
+});
+
+const until2 = {
+  '1.1-g/FLOW.json': flow({ type: 'until', test: '{{ steps["1.1.1"].output }}', equals: 'pass-2', maxIterations: 3 }),
+  '1.1-g/1.1.1-a.md': 'OUTPUT::pass-{n}',
+};
+const jsonStep = t => workspace(t, { '1.1-a.md': 'OUTPUT::[1]' }, { formatter: formatterCommand(FORMAT_LOG), steps: { 1.1: { json: true } } });
+
+test('every public address has the form events use and readRun accepts', async t => {
+  const loop = await workspace(t, until2);
+  const json = await jsonStep(t);
+  for (const [ws, expected] of [[loop, ['1.1.1@1', '1.1.1@2']], [json, ['1.1', '1.1']]]) {
+    const events = [];
+    const state = await awe.runWorkflow(ws.dir, { onEvent: event => events.push(event) });
+    const read = await awe.readRun(ws.dir);
+    for (const view of [state, read.state]) {
+      assert.deepEqual(view.invocations.map(item => item.address), expected);
+      assert.ok(view.invocations.every(item => !('invocation' in item)));
+      assert.ok(view.events.every(item => item.address === undefined || !/[~=]/.test(item.address)));
+    }
+    assert.deepEqual(events.filter(event => event.type === 'STEP_COMPLETED').map(event => event.address), expected);
+    for (const item of state.invocations) assert.equal((await awe.readRun(ws.dir, { step: item.address })).record.status, 'COMPLETED');
+  }
+  const formatted = await awe.readRun(json.dir, { step: '1.1' });
+  assert.equal(formatted.state.invocations[1].kind, 'format');
+  assert.equal((await awe.readRun(loop.dir, { step: '1.1.1@1' })).record.address, '1.1.1@1');
+});
+
+test('reusing an earlier UNTIL pass reads back that pass, in readRun and awe show', async t => {
+  const ws = await workspace(t, until2);
+  await awe.runWorkflow(ws.dir);
+  const again = await awe.runWorkflow(ws.dir, { step: '1.1.1@1', reuseTarget: true });
+  assert.equal(again.executed, 0);
+  for (const step of ['1.1.1', '1.1.1@1']) {
+    const read = await awe.readRun(ws.dir, { step });
+    assert.equal(read.output, 'pass-1', step);
+    assert.equal((await readFile(read.record.artifact, 'utf8')), 'pass-1');
+  }
+  assert.equal((await cli(['show', ws.dir, '1.1.1'], ws.dir)).output, 'pass-1');
+});
+
+test('a step refused for an unknown outcome is recorded before STEP_FAILED, and awe show looks past it', async t => {
+  const ws = await workspace(t, { '1.1-a.md': 'SLEEP::20000\nOUTPUT::a' });
+  const abort = new AbortController();
+  const pending = awe.runWorkflow(ws.dir, { signal: abort.signal });
+  await until(async () => (await calls(ws.log)).length === 1);
+  abort.abort();
+  const first = await pending;
+  const { readFileSync } = await import('node:fs');
+  let saved;
+  const blocked = await awe.runWorkflow(ws.dir, { onEvent: event => {
+    if (event.type !== 'STEP_FAILED') return;
+    assert.equal(event.unknownOutcome, true);
+    saved = JSON.parse(readFileSync(path.join(ws.dir, '.awe', 'runs', event.runId, 'state.json'), 'utf8'));
+  } });
+  assert.equal(saved.invocations[0].status, 'FAILED');
+  assert.equal(saved.steps['1.1'].error.code, 'UNKNOWN_EFFECT');
+  assert.deepEqual([blocked.invocations[0].address, blocked.invocations[0].unknownOutcome, blocked.error.step], ['1.1', true, '1.1']);
+  assert.equal((await awe.readRun(ws.dir, { step: '1.1' })).record.error.code, 'UNKNOWN_EFFECT');
+  assert.equal(JSON.parse((await cli(['show', ws.dir, '1.1', '--json'], ws.dir)).output).run, first.runId);
+  const printed = (await cli(['run', ws.dir], ws.dir)).output;
+  assert.match(printed, /^Error {2}UNKNOWN_EFFECT/m);
+  assert.doesNotMatch(printed, /FAILED/);
+});
+
+test('a refused formatter is recorded and reports its step address with kind format', async t => {
+  const ws = await jsonStep(t);
+  const abort = new AbortController();
+  await put(ws.dir, 'formatter.slow', '');
+  const pending = awe.runWorkflow(ws.dir, { signal: abort.signal, onEvent: event => { if (event.type === 'STEP_STARTED' && event.kind === 'format') setTimeout(() => abort.abort(), 200); } });
+  assert.equal((await pending).status, 'INTERRUPTED');
+  await rm(path.join(ws.dir, 'formatter.slow'));
+  const events = [];
+  const state = await awe.runWorkflow(ws.dir, { cache: true, onEvent: event => events.push(event) });
+  const item = state.invocations.at(-1);
+  assert.deepEqual([item.address, item.kind, item.status, item.unknownOutcome], ['1.1', 'format', 'FAILED', true]);
+  assert.deepEqual([state.error.step, state.error.kind], ['1.1', 'format']);
+  assert.equal(events.at(-1).error.step, '1.1');
+  assert.equal((await cli(['show', ws.dir, '1.1'], ws.dir)).output, '[1]');
+});
+
+test('a whole run with drafts reuses the saved steps unless cache is false', async t => {
+  const ws = await workspace(t, daytrip);
+  await all(ws);
+  assert.deepEqual((await called(ws, () => awe.runWorkflow(ws.dir, { drafts }))).steps, ['1.2', '1.3']);
+  assert.deepEqual((await called(ws, () => all(ws))).steps, []);
+  assert.equal((await awe.runWorkflow(ws.dir, { drafts, cache: false })).executed, 4);
+});
+
+test('bad arguments are AweErrors with a stable code, before anything happens', async t => {
+  const ws = await workspace(t, daytrip);
+  const bad = (promise, code = 'INVALID_ARGUMENT') => assert.rejects(promise, { name: 'AweError', code });
+  for (const fn of [awe.loadWorkflow, awe.runWorkflow, awe.readRun]) {
+    await bad(fn());
+    await bad(fn(''));
+    await bad(fn(ws.dir, null));
+  }
+  for (const drafts of ['text', ['x'], 7, null]) {
+    await bad(awe.runWorkflow(ws.dir, { drafts }), 'INVALID_DRAFT');
+    await bad(awe.loadWorkflow(ws.dir, { drafts }), 'INVALID_DRAFT');
+  }
+  for (const options of [{ input: 'x' }, { input: [1] }, { retry: '1.2' }, { retry: [1] }, { step: '' }, { step: 1.2 }, { step: 'x' }, { cache: 'no' }, { reuseTarget: 1 }, { signal: {} }, { onEvent: 'x' }]) {
+    await bad(awe.runWorkflow(ws.dir, options));
+  }
+  for (const options of [{ runId: '' }, { runId: 1 }, { step: '' }]) await bad(awe.readRun(ws.dir, options));
+  assert.deepEqual([await calls(ws.log), await runs(ws)], [[], []]);
+});
+
+test('a template failure after a draft is marked draft in the event and the record', async t => {
+  const ws = await workspace(t, { '1.1-a.md': 'OUTPUT::[1]', '1.2-b.md': 'x {{ input.missing }}' });
+  const events = [];
+  const state = await awe.runWorkflow(ws.dir, { drafts: { 1.1: 'OUTPUT::draft' }, onEvent: event => events.push(event) });
+  assert.equal(state.status, 'FAILED');
+  assert.equal(events.find(event => event.type === 'STEP_FAILED').draft, true);
+  assert.equal(state.invocations.at(-1).draft, true);
+});
+
+test('adopting a draft result clears the saved record\'s last failure', async t => {
+  const ws = await workspace(t, { '1.1-a.md': 'FAIL_IF_EXISTS::block.flag' });
+  await put(ws.dir, 'block.flag', 'x');
+  assert.equal((await awe.runWorkflow(ws.dir)).status, 'FAILED');
+  await rm(path.join(ws.dir, 'block.flag'));
+  await awe.runWorkflow(ws.dir, { drafts: { 1.1: 'OUTPUT::fixed' } });
+  await put(ws.dir, '1.1-a.md', 'OUTPUT::fixed');
+  assert.equal((await all(ws)).executed, 0);
+  const base = path.join(ws.dir, '.awe', 'cache');
+  const id = (await readdir(base)).find(name => name.startsWith('cache-'));
+  assert.equal(JSON.parse(await readFile(path.join(base, id, 'session.json'), 'utf8')).records['1.1'].lastFailure, null);
 });

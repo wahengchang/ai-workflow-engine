@@ -43,6 +43,13 @@ export function displayAddress(address) {
   return `${address.slice(0, at)}@${[...address.slice(at + 1).matchAll(/=(\d+)/g)].map(m => m[1]).join('.')}`;
 }
 
+// state.error.step says "1.1 json" for a formatter failure (the CLI's next-step hint reads that). Callers of the API
+// get the plain step address and `kind` instead, as in the events.
+export function publicError(error) {
+  if (!error?.step?.endsWith(' json')) return error;
+  return { ...error, step: error.step.slice(0, -' json'.length), kind: 'format' };
+}
+
 export function parseStepArg(text) {
   const match = /^(\d+(?:\.\d+)+)(?:@(\d+(?:\.\d+)*))?$/.exec(text);
   if (!match) throw new AweError('CLI_USAGE', `"${text}" is not a step address. Expected something like 1.2 or 2.1.1@2 (see: awe check)`);
@@ -248,7 +255,7 @@ async function runInSession(entry, tree, { options, outputs, info, targetNode, i
     state.finishedAt = new Date().toISOString();
     await store.save(state);
     await session.finish(state.runId);
-    notify(sh, 'RUN_FINISHED', { status: state.status, executed: state.executed, reused: state.reused, ...(state.error ? { error: state.error } : {}) });
+    notify(sh, 'RUN_FINISHED', { status: state.status, executed: state.executed, reused: state.reused, ...(state.error ? { error: publicError(state.error) } : {}) });
   }
   return state;
 }
@@ -439,6 +446,8 @@ async function walkPrompt(node, context, sh, scope) {
   // The run records the drafts it actually got to, not every draft it was given.
   if (sh.drafted.has(id) && !state.drafts?.includes(id)) (state.drafts ??= []).push(id);
 
+  const upstream = precontext(context, ord);
+  const draft = sh.drafted.has(id) || upstream.some(([, result]) => result.draft);
   const source = sh.sources.get(node.file);
   let prompt;
   try {
@@ -446,10 +455,10 @@ async function walkPrompt(node, context, sh, scope) {
   } catch (error) {
     // Nothing ran, so the cache is untouched; the step still shows up as failed in this run.
     const failure = { code: error.code ?? 'UNEXPECTED', message: error.message };
-    state.invocations.push({ address, step: id, invocation, action: 'EXECUTED', status: 'FAILED', error: failure });
+    state.invocations.push({ address, step: id, invocation, action: 'EXECUTED', status: 'FAILED', ...(draft ? { draft } : {}), error: failure });
     state.steps[id] = { ...(state.steps[id] ?? { attempts: 0 }), status: 'FAILED', source: node.relative, error: failure };
     event(sh, 'STEP_FAILED', node, { address, code: failure.code, message: failure.message });
-    await saveAndNotify(sh, 'STEP_FAILED', { step: id, address: displayAddress(address), ...(sh.drafted.has(id) ? { draft: true } : {}), error: failure });
+    await saveAndNotify(sh, 'STEP_FAILED', { step: id, address: displayAddress(address), ...(draft ? { draft } : {}), error: failure });
     error.step ??= displayAddress(address);
     throw error;
   }
@@ -458,7 +467,6 @@ async function walkPrompt(node, context, sh, scope) {
   // The command line (not its timeout) is part of the identity: another --model is another result.
   const executor = sh.resolveExecutor(id);
   const executorDigest = secretDigest(sh.salt, { argv: executor.argv });
-  const upstream = precontext(context, ord);
   const sourceReferences = templateReferences(source);
   const usesCommon = sourceReferences.some(ref => ref.isCommon);
   const references = sourceReferences.filter(ref => ref.stepId);
@@ -474,7 +482,6 @@ async function walkPrompt(node, context, sh, scope) {
   const partDigests = Object.fromEntries(Object.entries(parts).map(([key, value]) => [key, secretDigest(sh.salt, value)]));
   const upstreamDigest = digestOf(upstream.map(([step, result]) => [step, result.resultId]));
 
-  const draft = sh.drafted.has(id) || upstream.some(([, result]) => result.draft);
   const slot = draft ? `${address}${DRAFT_SUFFIX}` : address;
   const twin = draft ? address : `${address}${DRAFT_SUFFIX}`;
   const about = { step: id, address: displayAddress(address), ...(draft ? { draft } : {}) };
@@ -523,7 +530,10 @@ async function walkPrompt(node, context, sh, scope) {
     event(sh, 'UNKNOWN_EFFECT', node, { address, ...unknown });
     const blocked = new AweError('UNKNOWN_EFFECT', `Step ${displayAddress(address)} has an unknown outcome: its previous attempt (run ${unknown.runId}, attempt ${unknown.attempt}) ended with ${unknown.reason} after the command may have started, and its external effects cannot be known. AWE will not resend it on its own. Check what it may have changed, then run the same command again with --retry ${displayAddress(address)}`);
     blocked.step = displayAddress(address);
-    await saveAndNotify(sh, 'STEP_FAILED', { ...about, error: { code: blocked.code, message: blocked.message } });
+    const failure = { code: blocked.code, message: blocked.message };
+    state.invocations.push({ address, step: id, invocation, action: 'EXECUTED', status: 'FAILED', blocked: true, unknownOutcome: true, ...(draft ? { draft } : {}), error: failure });
+    state.steps[id] = { attempts: state.steps[id]?.attempts ?? 0, status: 'FAILED', blocked: true, source: node.relative, error: failure };
+    await saveAndNotify(sh, 'STEP_FAILED', { ...about, error: failure, unknownOutcome: true });
     throw blocked;
   }
 
@@ -681,7 +691,10 @@ async function convertStep(node, context, sh, scope, main) {
   if (record.unknown && !sh.acknowledged.has(caddress)) {
     event(sh, 'UNKNOWN_EFFECT', node, { address: caddress, ...record.unknown });
     const blocked = Object.assign(new AweError('UNKNOWN_EFFECT', `The formatter of step ${displayAddress(address)} has an unknown outcome: its previous attempt (run ${record.unknown.runId}, attempt ${record.unknown.attempt}) ended with ${record.unknown.reason} after the command may have started, and its external effects cannot be known. AWE will not resend it on its own. Check what it may have changed, then run the same command again with --retry ${displayAddress(address)}`), { step: `${displayAddress(address)} json` });
-    await saveAndNotify(sh, 'STEP_FAILED', { ...about, error: { code: blocked.code, message: blocked.message } });
+    const failure = { code: blocked.code, message: blocked.message };
+    state.invocations.push({ address: caddress, step: id, kind: 'format', invocation, action: 'EXECUTED', status: 'FAILED', blocked: true, unknownOutcome: true, error: failure });
+    state.steps[id].format = { status: 'FAILED', attempts: 0, blocked: true, executor: 'formatter', error: failure };
+    await saveAndNotify(sh, 'STEP_FAILED', { ...about, error: failure, unknownOutcome: true });
     throw blocked;
   }
 

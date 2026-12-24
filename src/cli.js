@@ -282,7 +282,7 @@ async function runCommand({ dir, step, flags }, cwd, options) {
     ...renderSteps(state, entry.root),
     countsLine(state),
   ];
-  if (state.error && !(state.invocations ?? []).some(item => item.error?.message === state.error.message)) {
+  if (state.error && !(state.invocations ?? []).some(item => !item.blocked && item.error?.message === state.error.message)) {
     lines.push(`Error  ${state.error.code}: ${state.error.message}`);
   }
   const next = nextHint(state, promptIds, entry, overrides);
